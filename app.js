@@ -3,7 +3,7 @@
 // to this machine's own server, which forwards it to the configured image-generation service.
 import { FilesetResolver, ImageSegmenter, GestureRecognizer } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
-const VERSION = "k4";
+const VERSION = "k5";
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
 const GESTURE_MODEL = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task";
@@ -42,8 +42,17 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
 // ---------------- server status (is a transformation service connected? logo file? sharing?) ----------------
 let status = { transform: { configured: false, providers: [], styles: [] }, share: { available: false }, logo: null };
+// says up front, before anyone poses, why this device cannot make a transformation (instead of failing after the photo)
+function showGate() {
+  const g = $("gate"); let msg = "", ask = false;
+  if (!status.reached) msg = "هذا الرابط للعرض فقط، التحويل ما يشتغل منه. افتح: <a href='https://wojod-kiosk.onrender.com/'>wojod-kiosk.onrender.com</a>";
+  else if (status.hosted && !status.authorized) { msg = KEY ? "رمز الدخول غير صحيح. أدخله مرة ثانية:" : "هذا الجهاز غير مفعّل. أدخل رمز الدخول مرة وحدة:"; ask = true; }
+  else if (!status.transform.configured) msg = "الخادم ما عليه مفتاح خدمة التحويل.";
+  g.style.display = msg ? "flex" : "none"; $("gateMsg").innerHTML = msg; $("gateForm").style.display = ask ? "flex" : "none";
+}
 async function loadStatus() {
-  try { status = await (await fetch(API + "api/status", { cache: "no-store", headers: { "x-wojod-key": KEY } })).json(); } catch {}
+  try { status = await (await fetch(API + "api/status", { cache: "no-store", headers: { "x-wojod-key": KEY } })).json(); status.reached = true; } catch {}
+  showGate();
   if (status.logo) { $("logo").src = status.logo; $("logo").style.display = "block"; }
 }
 
@@ -288,7 +297,7 @@ async function transform(before, s) {
   } catch (e) { if (e !== 0) why = e.name === "TimeoutError" ? "timeout" : "network: " + e.message; }
   lastInfo.transformMs = Math.round(performance.now() - t0); lastInfo.transform = out ? `${out.provider}/${out.model}` : why;
   if (s !== session) return;
-  if (!out) { $("sorryWhy").textContent = S.debug ? why : ""; go("sorry"); return void later(6000, toIdle); }
+  if (!out) { $("sorryWhy").textContent = S.debug ? why : /no_access/.test(why) ? "هذا الجهاز غير مفعّل برمز الدخول." : /^network/.test(why) ? "ما فيه اتصال بالخادم." : /busy|hourly_cap/.test(why) ? "الخدمة مشغولة الحين." : ""; if (/no_access/.test(why)) { status.authorized = false; showGate(); } go("sorry"); return void later(6000, toIdle); }
   const a = $("imgAfter"), b = $("imgBefore"); a.src = out.image; b.src = before;
   try { await Promise.all([a.decode(), b.decode()]); } catch {}
   if (s !== session) return;
@@ -405,6 +414,7 @@ window.__wojod = { S, palm: (ms = 1600) => { fakePalmUntil = performance.now() +
 
 // ---------------- start ----------------
 sizeCanvases(); go("idle"); requestAnimationFrame(loop);
+$("gateForm").addEventListener("submit", (e) => { e.preventDefault(); const v = $("gateKey").value.trim(); if (v) { localStorage.setItem("wojod.key", v); location.reload(); } });
 await loadStatus();
 await Promise.all([startSource(), startVision()]);
 loadMatting();
