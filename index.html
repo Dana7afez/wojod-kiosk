@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WOJOD</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap" rel="stylesheet" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root { --cy: #35d6e6; --aq: #7df0f7; --ind: #3b4bd8; --mut: #9fb2b9; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; cursor: none; user-select: none;
+    font-family: "IBM Plex Sans Arabic", "Dubai", "Segoe UI", Tahoma, sans-serif; color: #fff; }
+  body.touch, body.debug, body.dev { cursor: default; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+  /* portrait kiosk; on a landscape monitor the picture is letterboxed to 9:16 */
+  #frame { position: relative; height: 100vh; width: min(100vw, calc(100vh * 9 / 16)); background: #000; overflow: hidden; container-type: inline-size; }
+  .layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fade { opacity: 0; transition: opacity 0.7s ease; pointer-events: none; }
+  .on { opacity: 1; }
+
+  /* camera preview with soft black top and bottom so the words stay readable */
+  #shade { background: linear-gradient(to bottom, rgba(0,0,0,.82) 0%, rgba(0,0,0,.25) 16%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 62%, rgba(0,0,0,.55) 80%, rgba(0,0,0,.92) 100%); }
+  #flash { background: #fff; transition: opacity 0.5s ease-out; }
+
+  /* before / after */
+  #reveal { display: flex; direction: ltr; }
+  .half { position: relative; height: 100%; overflow: hidden; background: #000; transition: flex-grow 1.4s cubic-bezier(.65,0,.2,1); flex: 1 1 0; min-width: 0; }
+  .half img { position: absolute; top: 0; height: 100%; width: 100cqw; max-width: none; object-fit: cover; left: 50%; transform: translateX(-50%); }
+  #reveal.full #hBefore { flex-grow: 0; }
+  #sep { position: absolute; top: 12%; bottom: 14%; left: 50%; width: 1px; background: linear-gradient(to bottom, transparent, var(--cy) 18%, var(--cy) 82%, transparent); transition: opacity .6s; }
+  #sep::after { content: "»"; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); width: 7cqw; height: 7cqw; border-radius: 50%; background: #000; border: 1px solid var(--cy); color: var(--cy); font-size: 4.4cqw; line-height: 6.4cqw; text-align: center; box-shadow: 0 0 3cqw rgba(53,214,230,.45); }
+  #reveal.full #sep { opacity: 0; }
+
+  .txt { position: absolute; pointer-events: none; direction: rtl; text-align: right; font-weight: 500; text-shadow: 0 .3cqw 2.4cqw rgba(0,0,0,.95), 0 0 .8cqw rgba(0,0,0,.9); }
+  .txt b { font-weight: 600; color: var(--cy); }
+  #logo { position: absolute; top: 4.2%; left: 7%; height: 4.6cqw; width: auto; display: none; }
+  #head { top: 9.6%; right: 6.8%; font-size: 8.2cqw; line-height: 1.32; font-weight: 600; }
+  #head b { display: block; font-size: 10.6cqw; }
+  #cta { top: 24%; right: 6.8%; font-size: 4.3cqw; }
+  #cta b { font-size: 5.2cqw; margin-right: 1.6cqw; font-weight: 500; }
+  #foot { top: 84.2%; right: 6.8%; font-size: 4.3cqw; line-height: 1.55; opacity: 1; transition: opacity .7s; }
+  #foot b { font-weight: 500; }
+  #team { top: 92.4%; left: 7%; font-size: 2.3cqw; line-height: 1.6; padding-right: 1.6cqw; border-right: 1px solid var(--cy); text-shadow: none; color: #cfd9dc; }
+  #team small { display: block; font-size: 1.95cqw; color: #8d9da3; }
+
+  /* instruction: raise your palm */
+  #ask { top: 9.6%; right: 6.8%; font-size: 7.4cqw; line-height: 1.35; font-weight: 600; }
+  #ask small { display: block; margin-top: 1.6cqw; font-size: 3.1cqw; font-weight: 400; color: #d5e3e7; max-width: 62cqw; line-height: 1.6; }
+  #palm { position: absolute; left: 7%; top: 66%; width: 19cqw; height: 19cqw; }
+  #palm svg { width: 100%; height: 100%; overflow: visible; }
+  #palm .ring { fill: none; stroke: rgba(255,255,255,.22); stroke-width: 1.5; }
+  #palm .prog { fill: none; stroke: var(--cy); stroke-width: 3; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50px 50px; stroke-dasharray: 289; stroke-dashoffset: 289; filter: drop-shadow(0 0 4px rgba(53,214,230,.8)); }
+  #palm .hand { fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; transform-origin: 50px 62px; animation: wave 2.6s ease-in-out infinite; }
+  #palm.ok .hand { stroke: var(--cy); animation: none; }
+  @keyframes wave { 0%, 100% { transform: translateY(5px) scale(.94); opacity: .7; } 45%, 65% { transform: translateY(-3px) scale(1); opacity: 1; } }
+
+  /* countdown: low and to the left, away from faces */
+  #pose { top: 71%; right: 6.8%; font-size: 6.6cqw; font-weight: 600; }
+  #count { position: absolute; left: 7%; top: 63%; width: 24cqw; height: 24cqw; display: grid; place-items: center; }
+  #count span { font-size: 17cqw; font-weight: 300; line-height: 1; direction: ltr; font-family: "IBM Plex Sans Arabic", "Segoe UI", sans-serif; text-shadow: 0 0 5cqw rgba(53,214,230,.6); }
+  #count span.tick { animation: tick .9s ease-out both; }
+  @keyframes tick { 0% { transform: scale(1.35); opacity: 0; } 20% { opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+  #count svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #count circle { fill: none; stroke: var(--cy); stroke-width: 1.6; transform: rotate(-90deg); transform-origin: 50px 50px; stroke-dasharray: 289; }
+
+  #forming { top: 80%; right: 6.8%; font-size: 5.6cqw; font-weight: 500; }
+  #forming i { font-style: normal; animation: dots 1.6s steps(4, end) infinite; display: inline-block; overflow: hidden; vertical-align: bottom; width: 0; white-space: nowrap; direction: ltr; }
+  @keyframes dots { to { width: 1.3em; } }
+  #yours { top: 9.6%; right: 6.8%; font-size: 7.6cqw; font-weight: 600; }
+  #sorry { top: 42%; right: 6.8%; left: 6.8%; font-size: 5.2cqw; line-height: 1.6; }
+  #sorry small { display: block; margin-top: 2cqw; font-size: 2.6cqw; color: #f0b8b8; direction: ltr; text-align: left; font-family: Consolas, monospace; font-weight: 400; }
+
+  /* share */
+  #share { position: absolute; left: 7%; top: 70%; direction: rtl; display: flex; align-items: center; gap: 3cqw; }
+  #share p { font-size: 3.2cqw; line-height: 1.6; max-width: 34cqw; text-shadow: 0 0 2cqw #000; }
+  #share p small { display: block; color: var(--mut); font-size: 2.3cqw; }
+  #qr { width: 20cqw; height: 20cqw; background: #fff; padding: 1.2cqw; border-radius: 1.2cqw; display: none; }
+  #qr svg { width: 100%; height: 100%; display: block; }
+
+  /* optional touch controls */
+  .btn { position: absolute; pointer-events: auto; display: none; align-items: center; gap: 1.6cqw; font: 500 3.3cqw "IBM Plex Sans Arabic", sans-serif; color: #fff; background: rgba(0,0,0,.45); border: 1px solid rgba(53,214,230,.8); border-radius: 999px; padding: 1.7cqw 4.4cqw; cursor: pointer; }
+  body.touch .btn { display: flex; }
+  .btn:active { background: rgba(53,214,230,.25); }
+  #btnCapture { left: 7%; top: 88%; }
+  #btnExpand { left: 7%; top: 4%; }
+  #btnRetake { left: 7%; top: 86%; }
+  #btnEnd { left: 30%; top: 86%; border-color: rgba(255,255,255,.4); }
+
+  #hud { position: absolute; left: 8px; top: 8px; font: 11px/1.5 Consolas, monospace; color: #8fe9ff; direction: ltr; text-align: left; background: rgba(0,10,20,.78); padding: 7px 9px; border-radius: 6px; white-space: pre; display: none; z-index: 50; pointer-events: none; }
+  body.debug #hud { display: block; }
+
+  /* hidden developer panel: Ctrl+Shift+D */
+  #dev { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); background: #0a1116; border-left: 1px solid #1d3540; padding: 18px 20px; overflow: auto; z-index: 100; display: none; direction: ltr; text-align: left; font: 13px/1.5 "Segoe UI", sans-serif; color: #d7e5ea; cursor: default; user-select: text; }
+  body.dev #dev { display: block; }
+  #dev h2 { font-size: 15px; margin-bottom: 4px; color: #fff; }
+  #dev h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--cy); margin: 16px 0 6px; }
+  #dev p { color: #8ea2aa; font-size: 12px; margin-bottom: 6px; }
+  #dev label { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  #dev input[type=number], #dev select { width: 190px; background: #111c22; color: #fff; border: 1px solid #25414d; border-radius: 4px; padding: 4px 6px; font: inherit; }
+  #dev .row { display: flex; gap: 8px; margin-top: 16px; }
+  #dev button { background: #123540; color: #fff; border: 1px solid var(--cy); border-radius: 4px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  #dev button.sec { border-color: #35505b; background: transparent; }
+  #dev code { color: var(--aq); }
+  video { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="frame">
+    <canvas id="fx" class="layer"></canvas>
+    <canvas id="preview" class="layer fade"></canvas>
+    <div id="shade" class="layer fade"></div>
+    <canvas id="still" class="layer fade"></canvas>
+    <canvas id="dust" class="layer fade"></canvas>
+    <div id="reveal" class="layer fade">
+      <div class="half" id="hBefore"><img id="imgBefore" alt="" /></div>
+      <div class="half" id="hAfter"><img id="imgAfter" alt="" /></div>
+      <div id="sep"></div>
+    </div>
+    <div id="flash" class="layer fade"></div>
+
+    <img id="logo" alt="WOJOD" />
+
+    <div id="sIdle" class="fade on">
+      <div id="head" class="txt">تدري إن لك<b>وجود ثاني؟</b></div>
+      <div id="cta" class="txt">قرّب وشوف!<b>«</b></div>
+    </div>
+
+    <div id="sAsk" class="fade">
+      <div id="ask" class="txt">ارفع كفّك<br /><b>للكاميرا</b><small>رفع الكف يلتقط صورة لك ويحوّلها إلى نسختك الرقمية.</small></div>
+      <div id="palm">
+        <svg viewBox="0 0 100 100">
+          <circle class="ring" cx="50" cy="50" r="46" /><circle class="prog" id="palmProg" cx="50" cy="50" r="46" />
+          <path class="hand" d="M37 58V38a4 4 0 0 1 8 0v14M45 50V30a4 4 0 0 1 8 0v20M53 50V33a4 4 0 0 1 8 0v19M61 52V40a4 4 0 0 1 8 0v20c0 11-7 18-17 18-8 0-12-3-16-9l-8-13a4 4 0 0 1 6-5l3 4" />
+        </svg>
+      </div>
+      <button class="btn" id="btnCapture">التقط الصورة</button>
+    </div>
+
+    <div id="sCount" class="fade">
+      <div id="pose" class="txt">خذ وضعيتك!</div>
+      <div id="count"><svg viewBox="0 0 100 100"><circle id="countRing" cx="50" cy="50" r="46" /></svg><span id="countNum">5</span></div>
+    </div>
+
+    <div id="sForm" class="fade"><div id="forming" class="txt">وجودك الثاني <b>يتشكّل</b><i>...</i></div></div>
+    <div id="sYours" class="fade"><div id="yours" class="txt">هذا <b>وجودك الثاني.</b></div><button class="btn" id="btnExpand">عرض كامل</button></div>
+    <div id="sFull" class="fade">
+      <div id="share"><div id="qr"></div><p id="shareTxt"></p></div>
+      <button class="btn" id="btnRetake">صورة جديدة</button><button class="btn" id="btnEnd">إنهاء</button>
+    </div>
+    <div id="sSorry" class="fade"><div id="sorry" class="txt">ما قدرنا نشكّل وجودك الثاني الحين.<br /><b>جرّب مرة ثانية بعد شوي.</b><small id="sorryWhy"></small></div></div>
+
+    <div id="foot" class="txt">وجودك الرقمي،<br /><b>امتداد لوجودك الحقيقي.</b></div>
+    <div id="team" class="txt">فريق وجود<small>دانه حافظ &amp; عبدالرحمن النفيسي</small></div>
+    <div id="hud"></div>
+  </div>
+</div>
+<aside id="dev"></aside>
+<video id="cam" playsinline muted></video>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

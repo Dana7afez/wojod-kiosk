@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Wojod Live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  body.debug { cursor: default; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+  /* the kiosk is portrait; on a landscape monitor the picture is letterboxed to 9:16 */
+  #frame { position: relative; height: 100vh; width: min(100vw, calc(100vh * 9 / 16)); background: #000; overflow: hidden; container-type: inline-size; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #frame { background: radial-gradient(120% 70% at 50% 45%, #06121a 0%, #03080c 60%, #010304 100%); }
+  .txt { position: absolute; color: #fff; pointer-events: none; direction: rtl; text-align: right;
+    font-family: "IBM Plex Sans Arabic", "Dubai", "Segoe UI", Tahoma, sans-serif; font-weight: 500;
+    text-shadow: 0 0.3cqw 2.4cqw rgba(0, 8, 12, 0.95), 0 0 0.7cqw rgba(0, 8, 12, 0.9); }
+  .txt b { font-weight: 600; color: #35d6e6; }
+  #logo { top: 4.2%; left: 7%; direction: ltr; text-align: left; font-size: 3.9cqw; font-weight: 500; letter-spacing: 0.04em; display: flex; align-items: center; gap: 1.6cqw; }
+  #logo span { width: 1px; height: 3.6cqw; background: rgba(255, 255, 255, 0.55); }
+  #head { top: 9.6%; right: 6.8%; font-size: 8.2cqw; line-height: 1.32; font-weight: 600; }
+  #head b { display: block; font-size: 10.6cqw; }
+  #cta { top: 24%; right: 6.8%; font-size: 4.3cqw; }
+  #cta b { font-size: 5.2cqw; margin-right: 1.6cqw; font-weight: 500; }
+  #foot { top: 84.2%; right: 6.8%; font-size: 4.3cqw; line-height: 1.55; }
+  #foot b { font-weight: 500; }
+  #team { top: 92.4%; left: 7%; direction: rtl; text-align: right; font-size: 2.5cqw; line-height: 1.6; padding-right: 1.6cqw; border-right: 1px solid #35d6e6; text-shadow: none; }
+  #team small { display: block; font-size: 2.1cqw; color: #b9c7cc; }
+  #arc { position: absolute; right: -22%; bottom: -26%; width: 52%; aspect-ratio: 1; border-radius: 50%; pointer-events: none;
+    border: 1px solid rgba(53, 214, 230, 0.75); background: radial-gradient(circle at 50% 50%, rgba(10, 70, 82, 0.0) 55%, rgba(22, 150, 170, 0.28) 100%);
+    box-shadow: 0 0 5cqw rgba(40, 200, 220, 0.35), inset 0 0 6cqw rgba(40, 200, 220, 0.25); }
+  #hud { position: absolute; left: 8px; bottom: 8px; font: 12px/1.5 Consolas, monospace; color: #8fe9ff; direction: ltr; text-align: left;
+    background: rgba(0, 10, 20, 0.7); padding: 8px 10px; border-radius: 6px; white-space: pre; display: none; }
+  body.debug #hud { display: block; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8%;
+    font: 16px/1.7 "Segoe UI", Tahoma, sans-serif; color: #9fdcf5; direction: rtl; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="frame">
+    <canvas id="gl"></canvas>
+    <div id="arc"></div>
+    <div id="logo" class="txt">WOJOD<span></span>وجود</div>
+    <div id="head" class="txt">تدري إن لك<b>وجود ثاني؟</b></div>
+    <div id="cta" class="txt">قرب وشوف!<b>«</b></div>
+    <div id="foot" class="txt">وجودك الرقمي،<br /><b>امتداد لوجودك الحقيقي.</b></div>
+    <div id="team" class="txt">فريق وجود<small>دانه حافظ &amp; عبدالرحمن النفيسي</small></div>
+    <div id="msg">جارٍ تشغيل الكاميرا وتحميل النموذج…</div>
+    <div id="hud"></div>
+  </div>
+</div>
+<video id="cam" playsinline muted></video>
+
+<script type="module">
+// Wojod Live — camera -> person mask (MediaPipe) -> light-figure shader (WebGL).
+// Everything runs locally in the browser; no frame leaves the machine or is stored.
+import { FilesetResolver, ImageSegmenter, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+// 6 classes: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 accessories
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+const VERSION = "v15 drawn";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
+
+// ---------- settings (URL: ?rot=90&mirror=1&gain=1.3&debug&src=clip.mp4) ----------
+const Q = new URLSearchParams(location.search);
+const S = {
+  rot: ((+Q.get("rot") || 0) / 90) | 0, // camera mounted sideways: 1 = 90deg, 3 = 270deg
+  mirror: Q.get("mirror") !== "0",
+  gain: +Q.get("gain") || 1.3,          // brightens a dim room
+  thr: +Q.get("thr") || 0.5,            // mask cut-off
+  smooth: Q.has("smooth") ? +Q.get("smooth") : 0,
+  clean: Q.has("clean") ? +Q.get("clean") : 2, // outline clean-up passes (0 = off; higher removes more, but thins fingers)
+  sparks: Q.has("sparks") ? +Q.get("sparks") : 0, // floating sparks in and around the body (0 = off)
+  hands: Q.get("hands") !== "0", // rebuild fingers from hand tracking, so they never drop out of the outline
+  soft: Q.has("soft") ? +Q.get("soft") : 2, // skin smoothing: higher = smoother face, fewer small details
+  lines: Q.has("lines") ? +Q.get("lines") : 0.9,
+  style: +Q.get("style") || 4,   // 4 = drawn in light, 3 = hologram, 1 = dotted teal
+  glitch: Q.has("glitch") ? +Q.get("glitch") : 0, // signal glitches: 0 = none
+  faceLines: Q.has("facelines") ? +Q.get("facelines") : 0.35, // share of the lines kept on the skin of the face
+  edge: Q.has("edge") ? +Q.get("edge") : 0.14,             // how strong an edge must be to become a line // strength of drawn feature lines (0 = pure shading)
+  snap: Q.has("snap") ? +Q.get("snap") : 70, // how strongly the outline locks onto real edges in the picture (0 = off) // 0 = raw mask, higher = steadier edge but a touch more trail
+  zoom: +Q.get("zoom") || 1,
+  src: Q.get("src"),                     // test clip or picture instead of the camera
+  fade: Q.has("fade") ? +Q.get("fade") : 0.62, // where the body starts to dissolve (0 top .. 1 bottom; 1 = never)
+  raw: false,                            // show the camera picture (for aiming)
+};
+if (Q.has("debug")) document.body.classList.add("debug");
+
+const $ = (id) => document.getElementById(id);
+const msg = $("msg"), hud = $("hud"), frame = $("frame"), canvas = $("gl");
+const fail = (t) => { msg.textContent = t; msg.style.display = "flex"; };
+
+// ---------- WebGL ----------
+const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: false, powerPreference: "high-performance" });
+if (!gl) fail("هذا المتصفح لا يدعم WebGL.");
+
+const VS = `attribute vec2 p; varying vec2 v; void main(){ v = vec2(p.x*.5+.5, .5-p.y*.5); gl_Position = vec4(p,0.,1.); }`;
+const MAP = `
+precision highp float;
+varying vec2 v;
+uniform vec2 uScale; uniform mat2 uRot;
+vec2 camUV(vec2 s){ return uRot * ((s - .5) * uScale) + .5; }
+float inside(vec2 c){ vec2 a = step(vec2(0.), c) * step(c, vec2(1.)); return a.x * a.y; }
+`;
+// pass 1+2: a wide blur of the mask, used for the rim, the halo and the motes
+const FS_BLUR_H = MAP + `
+uniform sampler2D uMask; uniform vec2 uPx;
+void main(){ float a = 0., w = 0.;
+  for (int i = -7; i <= 7; i++){ float f = float(i); float k = exp(-f*f/18.);
+    vec2 c = camUV(v + vec2(f * uPx.x, 0.)); a += texture2D(uMask, c).r * inside(c) * k; w += k; }
+  gl_FragColor = vec4(a / w); }`;
+const FS_BLUR_V = `
+precision highp float; varying vec2 v; uniform sampler2D uTex; uniform vec2 uPx;
+void main(){ float a = 0., w = 0.;
+  for (int i = -7; i <= 7; i++){ float f = float(i); float k = exp(-f*f/18.);
+    a += texture2D(uTex, v + vec2(0., f * uPx.y)).r * k; w += k; }
+  gl_FragColor = vec4(a / w); }`;
+// drawing passes: the camera picture is blurred at two scales; where the fine blur is darker than the coarse one
+// there is a real feature (eye, brow, lip, fold) and it becomes a clean line. The fine blur also gives flat tone.
+const FS_DOG_H = MAP + `
+uniform sampler2D uCam; uniform vec2 uPx;
+void main(){ float a = 0., b = 0., wa = 0., wb = 0.;
+  for (int i = -6; i <= 6; i++){ float f = float(i);
+    float L = dot(texture2D(uCam, camUV(v + vec2(f * uPx.x, 0.))).rgb, vec3(.299,.587,.114));
+    float ka = exp(-f*f/3.9), kb = exp(-f*f/15.7); a += L * ka; wa += ka; b += L * kb; wb += kb; }
+  gl_FragColor = vec4(a / wa, b / wb, 0., 1.); }`;
+const FS_DOG_V = `
+precision highp float; varying vec2 v; uniform sampler2D uTex; uniform vec2 uPx;
+void main(){ float a = 0., b = 0., wa = 0., wb = 0.;
+  for (int i = -6; i <= 6; i++){ float f = float(i); vec2 t = texture2D(uTex, v + vec2(0., f * uPx.y)).rg;
+    float ka = exp(-f*f/3.9), kb = exp(-f*f/15.7); a += t.r * ka; wa += ka; b += t.g * kb; wb += kb; }
+  a /= wa; b /= wb;
+  gl_FragColor = vec4(a, b, clamp((b - a) * 6. + .5, 0., 1.), 1.); }`;
+// pass 3: the figure
+const FS_MAIN = MAP + `
+uniform sampler2D uCam, uMask, uBlur, uDog;
+uniform vec2 uCamPx, uRes; uniform float uTime, uGain, uThr, uRaw, uFade;
+float lum(vec2 c){ return dot(texture2D(uCam, c).rgb, vec3(.299,.587,.114)); }
+uniform vec2 uMaskPx; uniform float uSnap, uLines, uSparks, uSoft, uEdge, uFaceLines, uStyle, uGlitch;
+float refined(vec2 c, vec3 cc){
+  float a = 0., w = 0.;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++){
+    vec2 o = vec2(float(i), float(j)) * uMaskPx * 1.3;
+    vec3 d = texture2D(uCam, c + o).rgb - cc;
+    float k = exp(-dot(d, d) * uSnap) * exp(-float(i*i + j*j) * .35);
+    a += texture2D(uMask, c + o).r * k; w += k; }
+  return a / w;
+}
+uniform vec2 uLev;
+float lev(float x){ return clamp((x - uLev.x) / max(uLev.y - uLev.x, .10) * (uGain / 1.3), 0., 1.); }
+float hash(vec2 q){ return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+void main(){
+  vec2 vv = v;
+  if (uStyle > 2.5 && uGlitch > 0.) {
+    float bandId = floor(v.y * uRes.y / (12. * max(1., uRes.y / 1920.))), gts = floor(uTime * 7.);
+    if (hash(vec2(bandId, gts)) > .975) vv.x += (hash(vec2(bandId + 3., gts)) - .5) * .05 * uGlitch;
+  }
+  vec2 c = camUV(vv);
+  float ok = inside(c);
+  vec3 cam = texture2D(uCam, c).rgb;
+  if (uRaw > .5){ gl_FragColor = vec4(cam * ok, 1.); return; }
+
+  float m = (uSnap > 0. ? refined(c, cam) : texture2D(uMask, c).r) * ok;
+  float bl = texture2D(uBlur, vv).r;
+  // the cut is taken from the mask but tightened by the blurred copy, which removes stray specks
+  float body = smoothstep(uThr - .07, uThr + .07, m) * smoothstep(.10, .24, bl);
+
+  // the person's own shading, read from the camera
+  // their features as lines: Sobel on the camera picture
+  vec2 e = uCamPx * uSoft;
+  float tl = lum(c + vec2(-e.x,-e.y)), tc = lum(c + vec2(0.,-e.y)), tr = lum(c + vec2(e.x,-e.y));
+  float ml = lum(c + vec2(-e.x,0.)),                              mr = lum(c + vec2(e.x,0.));
+  float bL = lum(c + vec2(-e.x,e.y)),  bc = lum(c + vec2(0.,e.y)),  br = lum(c + vec2(e.x,e.y));
+  vec2 g = vec2(tr + 2.*mr + br - tl - 2.*ml - bL, bL + 2.*bc + br - tl - 2.*tc - tr) * uGain;
+  float l0 = dot(cam, vec3(.299,.587,.114));
+  float l = lev((l0 * 5. + tl + tc + tr + ml + mr + bL + bc + br) / 13.);
+  float edge = smoothstep(uEdge, uEdge + .32, length(g));
+
+  float rim = body * (1. - smoothstep(uThr + .10, uThr + .38, m));  // thin line of light on the outline
+  float halo = (1. - body) * smoothstep(.03, .65, bl);          // glow spilling onto the black
+
+  // the body dissolves toward the bottom of the screen, as on the poster
+  float fade = 1. - smoothstep(uFade, uFade + .24, v.y);
+  body *= fade; rim *= fade; halo *= fade;
+
+  float face = texture2D(uMask, c).a;
+  vec3 col;
+  if (uStyle > 3.5) {
+    vec3 dg = texture2D(uDog, vv).rgb;
+    float t = lev(dg.r);
+    // dark features turn into lines of light
+    float line = smoothstep(uEdge * .08, uEdge * .08 + .035, (dg.b - .5) / 6. / max(uLev.y - uLev.x, .10));
+    // four flat bands of light with soft steps between them, like a vector drawing
+    float q = clamp(t, 0., .999) * 4.;
+    float lv = (floor(q) + smoothstep(.80, 1., fract(q))) / 4.;
+    vec3 p0 = vec3(.03, .22, .50), p1 = vec3(.05, .42, .82), p2 = vec3(.12, .64, .97), p3 = vec3(.46, .90, 1.);
+    vec3 band = mix(p0, p1, smoothstep(0., .34, lv));
+    band = mix(band, p2, smoothstep(.34, .67, lv));
+    band = mix(band, p3, smoothstep(.67, 1., lv));
+    col = band * body;
+    col += body * line * vec3(.86, 1., 1.) * uLines;
+    col *= mix(1., .92 + .08 * sin(v.y * uRes.y * 1.5708), body);
+    col += rim * vec3(.9, 1., 1.) * .9;
+    col += body * (1. - smoothstep(.55, .93, bl)) * p2 * .30;
+    col += halo * p1 * .55;
+  } else if (uStyle > 2.5) {
+    vec3 c0 = vec3(.00, .05, .20), c1 = vec3(.03, .36, .88), c2 = vec3(.16, .70, 1.), c3 = vec3(.62, .93, 1.);
+    // the person's own light and shade, pushed to a clean high-contrast glow
+    float t = l * l * (3. - 2. * l);
+    vec3 ramp = mix(c0, c1, smoothstep(0., .45, t));
+    ramp = mix(ramp, c2, smoothstep(.40, .85, t));
+    ramp = mix(ramp, c3, smoothstep(.88, 1., t));
+    col = ramp * (.34 + .62 * t) * body;
+    // crisp highlights (hair strands, fabric, eyes) instead of drawn outlines
+    float detail = clamp((lev(l0) - l) * 4., 0., 1.);
+    col += body * detail * vec3(.85, 1., 1.) * .45;
+    col += body * edge * c2 * uLines * .5 * (1. - .8 * face);
+    // projected-light texture: fine scan lines and a band of light travelling up
+    col *= mix(1., .78 + .22 * sin(v.y * uRes.y * 1.5708), body);
+    float sweep = exp(-pow((v.y - (1.15 - fract(uTime * .14) * 1.3)) * 9., 2.));
+    col += body * sweep * c2 * .22;
+    col += rim * vec3(.8, 1., 1.) * .8;
+    col += body * (1. - smoothstep(.55, .93, bl)) * c1 * .5;
+    col += halo * c1 * .55;
+    // signal fringe: a thin magenta ghost at the outline
+    float m2 = texture2D(uMask, c + vec2(.006, 0.)).r;
+    col += max(smoothstep(uThr - .07, uThr + .07, m2) - body, 0.) * fade * vec3(.95, .15, .55) * .35 * uGlitch;
+    // data bars flickering along the outline
+    vec2 cs = vec2(26., 6.) * max(1., uRes.x / 1080.);
+    float ts = floor(uTime * 6.);
+    vec2 bid = floor(v * uRes / cs);
+    float bh = hash(bid + ts * .37);
+    float inbar = step(fract(v.x * uRes.x / cs.x), .3 + .7 * hash(bid + 5.3)) * step(.3, fract(v.y * uRes.y / cs.y));
+    float nearE = smoothstep(.03, .30, bl) * (1. - smoothstep(.55, .8, bl));
+    vec3 barCol = mix(c2, vec3(1., .25, .6), step(.9, hash(bid + 9.9)));
+    col += step(.88, bh) * inbar * nearE * fade * barCol * .9 * uGlitch;
+  } else {
+  vec3 deep = vec3(.00, .09, .13), mid = vec3(.04, .60, .68), hi = vec3(.62, .98, 1.);
+  vec3 fill = mix(deep, mid, smoothstep(0., .6, l));
+  fill = mix(fill, hi, smoothstep(.6, 1., l));
+  float tone = l;
+  col = fill * (.22 + .5 * l) * body;
+
+  // point cloud: a fine lattice of dots whose size follows the person's own shading
+  float cell = max(3.2, uRes.x / 250.);
+  vec2 dq = v * uRes / cell; vec2 di = floor(dq);
+  dq.x += mod(di.y, 2.) * .5;                                   // staggered rows
+  vec2 df = fract(dq) - .5;
+  float jit = hash(floor(dq) + 17.);
+  float dot_ = smoothstep(.46 * (.25 + .75 * l), .0, length(df)) * (.55 + .45 * jit);
+  col += body * dot_ * mix(mid, hi, l) * (.35 + .9 * l);
+  // their features as fine bright threads
+  col += body * edge * vec3(.60, .97, 1.) * uLines * (1. - (1. - uFaceLines) * face) * (.75 + .25 * dot_);
+  col += rim * vec3(.55, .97, 1.) * .55;
+  col += body * (1. - smoothstep(.55, .93, bl)) * vec3(.45, .95, 1.) * .75;   // glowing skin of light at the outline
+  col += halo * vec3(.03, .55, .65) * .5;
+
+  // optional sparks (off by default)
+  vec2 gq = v * uRes / 9.; vec2 id = floor(gq); vec2 f = fract(gq) - .5;
+  float h = hash(id);
+  float tw = pow(.5 + .5 * sin(uTime * (1.5 + 4. * h) + h * 40.), 6.);
+  vec2 off = (vec2(hash(id + 3.1), hash(id + 7.7)) - .5) * .6;
+  col += uSparks * body * step(.9, h) * tw * smoothstep(.16, .0, length(f - off)) * vec3(.8, 1., 1.) * .9;
+  vec2 mq = vec2(v.x * uRes.x / 26., v.y * uRes.y / 26. + uTime * .9); vec2 mi = floor(mq); vec2 mf = fract(mq) - .5;
+  float mh = hash(mi + 11.);
+  float near = smoothstep(.10, .4, bl) * (1. - body) * fade * .6;
+  col += uSparks * near * step(.82, mh) * smoothstep(.09, .0, length(mf - (vec2(hash(mi + 1.3), hash(mi + 5.9)) - .5) * .7)) * vec3(.4, .92, 1.) * .9;
+
+  }
+  float a = clamp(max(col.r, max(col.g, col.b)) * 1.6 + body * .85, 0., 1.);
+  gl_FragColor = vec4(col, a);
+}`;
+
+function program(fs) {
+  const mk = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, "p"); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) {
+    const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name);
+  }
+  return { p, u };
+}
+function texture() {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const BW = 270, BH = 480;
+function target(w = BW, h = BH) {
+  const t = texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { t, f };
+}
+
+const PH = program(FS_BLUR_H), PV = program(FS_BLUR_V), PM = program(FS_MAIN), PDH = program(FS_DOG_H), PDV = program(FS_DOG_V);
+const DW = 540, DH = 960;
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+const camTex = texture(), maskTex = texture(), A = target(), B = target(), C = target(DW, DH), D = target(DW, DH);
+gl.bindTexture(gl.TEXTURE_2D, camTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(3));
+gl.bindTexture(gl.TEXTURE_2D, maskTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array(1));
+
+function fit() {
+  const r = frame.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
+  let w = Math.round(r.width * d), h = Math.round(r.height * d);
+  if (h > 1440) { w = Math.round((w * 1440) / h); h = 1440; }
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+addEventListener("resize", fit); fit();
+
+// ---------- source: camera, or a test clip / picture ----------
+const video = $("cam");
+let source = video, srcW = 0, srcH = 0, isStill = false;
+async function openSource() {
+  if (S.src) {
+    if (/\.(png|jpe?g|webp)(\?|$)/i.test(S.src)) {
+      const img = new Image(); img.crossOrigin = "anonymous"; img.src = S.src;
+      await img.decode(); source = img; isStill = true; srcW = img.naturalWidth; srcH = img.naturalHeight; return;
+    }
+    video.crossOrigin = "anonymous"; video.src = S.src; video.loop = true;
+  } else {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } },
+    });
+    video.srcObject = stream;
+  }
+  await video.play();
+  srcW = video.videoWidth; srcH = video.videoHeight;
+}
+
+// ---------- segmentation ----------
+const SEG = 256;
+let levLo = 0.05, levHi = 0.8, levTick = 0; const hist = new Uint32Array(64);
+let tmpA = null, tmpB = null, hands = null, handCount = 0;
+// fingers are drawn as solid shapes from the 21 tracked points of each hand and added to the mask
+const hcv = document.createElement("canvas"); hcv.width = hcv.height = SEG;
+const hctx = hcv.getContext("2d", { willReadFrequently: true });
+const FINGERS = [[0, 1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+const full = document.createElement("canvas"); const fctx2 = full.getContext("2d");
+function frameCopy() {
+  // half-size copy of the grabbed frame for the hand tracker
+  const w = Math.max(2, srcW >> 1), h = Math.max(2, srcH >> 1);
+  if (full.width !== w || full.height !== h) { full.width = w; full.height = h; }
+  fctx2.drawImage(source, 0, 0, w, h);
+  return full;
+}
+function handDetect(now) {
+  handCount = 0;
+  if (window.__wojodFakeHands) { handCount = window.__wojodFakeHands.length; return window.__wojodFakeHands; } // test hook
+  if (!hands || !S.hands) return null;
+  let res; try { res = hands.detectForVideo(frameCopy(), now); } catch (e) { return null; }
+  const list = (res && res.landmarks) || [];
+  handCount = list.length;
+  return list.length ? list : null;
+}
+// Red channel = solid hand. Green channel = the gaps between spread fingers, which are cut out of the mask
+// when the space just beyond the fingertips is background (so a hand held in front of the body keeps the body behind it).
+const PAIRS = [[[2, 3, 4], [5, 6, 7, 8]], [[5, 6, 7, 8], [9, 10, 11, 12]], [[9, 10, 11, 12], [13, 14, 15, 16]], [[13, 14, 15, 16], [17, 18, 19, 20]]];
+function handMask(list, bg, w, h) {
+  if (!list) return null;
+  hctx.setTransform(1, 0, 0, 1, 0, 0);
+  hctx.globalCompositeOperation = "source-over";
+  hctx.fillStyle = "#000"; hctx.fillRect(0, 0, SEG, SEG);
+  // draw in camera pixels so widths stay true although the mask is a squashed square
+  hctx.setTransform(SEG / srcW, 0, 0, SEG / srcH, 0, 0);
+  hctx.lineCap = hctx.lineJoin = "round";
+  const person = (xn, yn) => {
+    if (xn < 0 || xn > 1 || yn < 0 || yn > 1) return 0;
+    return 1 - bg[Math.min(h - 1, (yn * h) | 0) * w + Math.min(w - 1, (xn * w) | 0)];
+  };
+  hctx.globalCompositeOperation = "lighter";
+  for (const lm of list) {
+    const P = (i) => [lm[i].x * srcW, lm[i].y * srcH];
+    // gaps
+    hctx.fillStyle = "#0f0";
+    for (const [fa, fb] of PAIRS) {
+      const ta = lm[fa[fa.length - 1]], tb = lm[fb[fb.length - 1]], ka = lm[fa[0]], kb = lm[fb[0]];
+      const tx = (ta.x + tb.x) / 2, ty = (ta.y + tb.y) / 2, kx = (ka.x + kb.x) / 2, ky = (ka.y + kb.y) / 2;
+      hctx.beginPath();
+      fa.forEach((i, n) => { const [x, y] = P(i); n ? hctx.lineTo(x, y) : hctx.moveTo(x, y); });
+      [...fb].reverse().forEach((i) => { const [x, y] = P(i); hctx.lineTo(x, y); });
+      hctx.closePath(); hctx.fill();
+    }
+  }
+  for (const lm of list) {
+    const P = (i) => [lm[i].x * srcW, lm[i].y * srcH];
+    const [ax, ay] = P(5), [bx, by] = P(17);
+    const fw = Math.hypot(ax - bx, ay - by) * 0.25;       // finger width from the width of the palm
+    hctx.fillStyle = hctx.strokeStyle = "#f00";
+    hctx.beginPath();
+    [0, 1, 5, 9, 13, 17].forEach((i, n) => { const [x, y] = P(i); n ? hctx.lineTo(x, y) : hctx.moveTo(x, y); });
+    hctx.closePath(); hctx.lineWidth = fw * 0.9; hctx.fill(); hctx.stroke();
+    for (const f of FINGERS) {
+      hctx.beginPath();
+      f.forEach((i, n) => { const [x, y] = P(i); n ? hctx.lineTo(x, y) : hctx.moveTo(x, y); });
+      hctx.lineWidth = f[0] === 0 ? fw * 1.1 : fw; hctx.stroke();
+    }
+  }
+  return hctx.getImageData(0, 0, SEG, SEG).data;
+}
+function minmax(src, dst, w, h, useMin) {
+  for (let y = 0; y < h; y++) {
+    const y0 = y > 0 ? y - 1 : y, y1 = y < h - 1 ? y + 1 : y;
+    for (let x = 0; x < w; x++) {
+      const x0 = x > 0 ? x - 1 : x, x1 = x < w - 1 ? x + 1 : x;
+      let v = src[y * w + x];
+      // plus-shaped neighbourhood: gentler on fingers than a full square
+      const a = src[y0 * w + x], b = src[y1 * w + x], c = src[y * w + x0], d = src[y * w + x1];
+      if (useMin) { if (a < v) v = a; if (b < v) v = b; if (c < v) v = c; if (d < v) v = d; }
+      else { if (a > v) v = a; if (b > v) v = b; if (c > v) v = c; if (d > v) v = d; }
+      dst[y * w + x] = v;
+    }
+  }
+}
+const small = document.createElement("canvas"); small.width = small.height = SEG;
+const sctx = small.getContext("2d", { willReadFrequently: true });
+let seg, mask8 = null, maskF = null, mw = 0, mh = 0, infMs = 0, present = 0;
+async function openSegmenter() {
+  const files = await FilesetResolver.forVisionTasks(WASM);
+  const make = (delegate) => ImageSegmenter.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: "VIDEO", outputConfidenceMasks: true, outputCategoryMask: false,
+  });
+  try { seg = await make("GPU"); } catch (e) { console.warn("GPU delegate failed, using CPU", e); seg = await make("CPU"); }
+  try {
+    hands = await HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: HAND_MODEL, delegate: "GPU" },
+      runningMode: "VIDEO", numHands: 6, minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4,
+    });
+  } catch (e) { console.warn("hand tracking unavailable", e); hands = null; }
+}
+function segment(now) {
+  const t0 = performance.now();
+  gl.bindTexture(gl.TEXTURE_2D, camTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, source);
+  sctx.drawImage(source, 0, 0, SEG, SEG);
+  const hl = handDetect(now);
+  seg.segmentForVideo(small, now, (res) => {
+    const bg = res.confidenceMasks[0];
+    const a = bg.getAsFloat32Array();
+    const sk = hl && res.confidenceMasks[2] ? res.confidenceMasks[2].getAsFloat32Array() : null;
+    const fc = S.style < 3.5 && res.confidenceMasks[3] ? res.confidenceMasks[3].getAsFloat32Array() : null;
+    if (!mask8 || mw !== bg.width || mh !== bg.height) {
+      mw = bg.width; mh = bg.height; mask8 = new Uint8Array(mw * mh * 2); maskF = new Float32Array(mw * mh);
+    }
+    if (!tmpA || tmpA.length !== a.length) { tmpA = new Float32Array(a.length); tmpB = new Float32Array(a.length); }
+    for (let i = 0; i < a.length; i++) tmpA[i] = 1 - a[i];
+    let cur = tmpA, other = tmpB;
+    for (let n = 0; n < S.clean; n++) { minmax(cur, other, mw, mh, true); [cur, other] = [other, cur]; }
+    for (let n = 0; n < S.clean; n++) { minmax(cur, other, mw, mh, false); [cur, other] = [other, cur]; }
+    const hm = handMask(hl, a, mw, mh);
+    const k = S.smooth; let sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      let pnow = cur[i];
+      if (hm) {
+        const hv = hm[i * 4] / 255, gap = hm[i * 4 + 1] / 255;
+        if (gap > 0.02) {
+          const behind = sk ? 1 - a[i] - sk[i] : 1;               // face, hair or clothes behind the hand
+          const keep = behind <= 0.12 ? 0 : behind >= 0.4 ? 1 : (behind - 0.12) / 0.28;
+          pnow *= 1 - gap * (1 - hv) * (1 - keep);
+        }
+        if (hv > pnow) pnow = hv;
+      }
+      const pv = maskF[i] * k + pnow * (1 - k);
+      maskF[i] = pv; mask8[i * 2] = pv * 255; mask8[i * 2 + 1] = fc ? fc[i] * 255 : 0; sum += pv;
+    }
+    present = sum / a.length;
+    if (present > 0.01 && mw === SEG && mh === SEG && (levTick++ & 3) === 0) {
+      const px = sctx.getImageData(0, 0, SEG, SEG).data; hist.fill(0); let n = 0;
+      for (let i = 0; i < a.length; i += 3) {
+        if (maskF[i] < 0.6) continue;
+        const y = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 10; // 0..63
+        hist[y]++; n++;
+      }
+      if (n > 200) {
+        let acc = 0, lo = 0, hi = 63;
+        for (let b = 0; b < 64; b++) { acc += hist[b]; if (acc >= n * 0.03) { lo = b; break; } }
+        acc = 0;
+        for (let b = 63; b >= 0; b--) { acc += hist[b]; if (acc >= n * 0.02) { hi = b; break; } }
+        levLo = levLo * 0.7 + (lo / 63) * 0.3; levHi = levHi * 0.7 + ((hi + 1) / 64) * 0.3;
+      }
+    }
+  });
+  infMs = infMs * 0.9 + (performance.now() - t0) * 0.1;
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, mw, mh, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, mask8);
+}
+
+// ---------- draw ----------
+function mapping() {
+  const side = S.rot % 2 === 1;
+  const As = canvas.width / canvas.height, Ac = side ? srcH / srcW : srcW / srcH;
+  let sx = 1, sy = 1;
+  if (As < Ac) sx = As / Ac; else sy = Ac / As;      // cover the portrait screen
+  sx /= S.zoom; sy /= S.zoom;
+  if (S.mirror) sx = -sx;
+  const a = (S.rot * Math.PI) / 2, c = Math.round(Math.cos(a)), s = Math.round(Math.sin(a));
+  return { scale: [sx, sy], rot: [c, s, -s, c] };
+}
+function bind(P, M) {
+  gl.useProgram(P.p);
+  if (P.u.uScale) gl.uniform2fv(P.u.uScale, M.scale);
+  if (P.u.uRot) gl.uniformMatrix2fv(P.u.uRot, false, M.rot);
+}
+function tex(unit, t, loc) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, unit); }
+function draw(time) {
+  fit();
+  const M = mapping();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, A.f); gl.viewport(0, 0, BW, BH);
+  bind(PH, M); tex(0, maskTex, PH.u.uMask); gl.uniform2f(PH.u.uPx, 1.4 / BW, 1.4 / BH); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, B.f);
+  // the offscreen picture is stored bottom-up, so v is flipped when it is read back
+  gl.useProgram(PV.p); tex(0, A.t, PV.u.uTex); gl.uniform2f(PV.u.uPx, 1.4 / BW, -1.4 / BH); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (S.style > 3.5) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, C.f); gl.viewport(0, 0, DW, DH);
+    bind(PDH, M); tex(0, camTex, PDH.u.uCam); gl.uniform2f(PDH.u.uPx, 1 / DW, 1 / DH); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, D.f);
+    gl.useProgram(PDV.p); tex(0, C.t, PDV.u.uTex); gl.uniform2f(PDV.u.uPx, 1 / DW, 1 / DH); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
+  bind(PM, M);
+  tex(0, camTex, PM.u.uCam); tex(1, maskTex, PM.u.uMask); tex(2, B.t, PM.u.uBlur); tex(3, D.t, PM.u.uDog);
+  gl.uniform2f(PM.u.uCamPx, 1 / srcW, 1 / srcH); gl.uniform2f(PM.u.uRes, canvas.width, canvas.height);
+  gl.uniform1f(PM.u.uTime, time / 1000); gl.uniform1f(PM.u.uGain, S.gain); gl.uniform1f(PM.u.uThr, S.thr); gl.uniform1f(PM.u.uRaw, S.raw ? 1 : 0); gl.uniform1f(PM.u.uFade, S.fade); gl.uniform1f(PM.u.uSnap, S.snap); gl.uniform1f(PM.u.uLines, S.lines); gl.uniform1f(PM.u.uStyle, S.style); gl.uniform2f(PM.u.uLev, levLo, levHi); gl.uniform1f(PM.u.uGlitch, S.glitch); gl.uniform1f(PM.u.uEdge, S.edge); gl.uniform1f(PM.u.uFaceLines, S.faceLines); gl.uniform1f(PM.u.uSparks, S.sparks); gl.uniform1f(PM.u.uSoft, S.soft * Math.max(1, Math.min(srcW, srcH) / 1080)); gl.uniform2f(PM.u.uMaskPx, 1 / (mw || 256), 1 / (mh || 256));
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+let frames = 0, fps = 0, last = performance.now();
+function tick(now) {
+  segment(now); draw(now);
+  frames++;
+  if (now - last > 500) {
+    fps = (frames * 1000) / (now - last); frames = 0; last = now;
+    hud.textContent =
+      `${fps.toFixed(0)} fps   segmentation ${infMs.toFixed(1)} ms\n` +
+      `${VERSION}   camera ${srcW}x${srcH}   mask ${mw}x${mh}   in view ${(present * 100).toFixed(0)}%\n` +
+      `[J] hands ${S.hands ? (hands ? "on" : "unavailable") : "off"} (${handCount} seen)   ` +
+      `[M] mirror ${S.mirror ? "on" : "off"}   [R] rotate ${S.rot * 90}   [C] camera picture\n` +
+      `[G/H] gain ${S.gain.toFixed(2)}   [T/Y] cut ${S.thr.toFixed(2)}   [S/A] smooth ${S.smooth.toFixed(2)}\n` +
+      `[O/I] clean ${S.clean}   [P] sparks ${S.sparks ? "on" : "off"}\n` +
+      `[4] drawn  [3] hologram  [1] dotted  [2] soft   [9/0] glitch ${S.glitch.toFixed(1)}\n` +
+      `  [,/.] face lines ${S.faceLines.toFixed(2)}   [X/Z] soften ${S.soft.toFixed(1)}   [L/K] lines ${S.lines.toFixed(2)}   [E/W] edge snap ${S.snap}   [B/N] fade ${S.fade.toFixed(2)}   [+/-] zoom ${S.zoom.toFixed(2)}   [F] fullscreen   [D] hide`;
+  }
+  next();
+}
+function next() {
+  if (!isStill && video.requestVideoFrameCallback) video.requestVideoFrameCallback((n) => tick(n));
+  else requestAnimationFrame(tick);
+}
+
+addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if (k === "d") document.body.classList.toggle("debug");
+  if (k === "m") S.mirror = !S.mirror;
+  if (k === "r") S.rot = (S.rot + 1) % 4;
+  if (k === "c") S.raw = !S.raw;
+  if (k === "g") S.gain = Math.min(4, S.gain + 0.1);
+  if (k === "h") S.gain = Math.max(0.4, S.gain - 0.1);
+  if (k === "t") S.thr = Math.min(0.9, S.thr + 0.05);
+  if (k === "y") S.thr = Math.max(0.1, S.thr - 0.05);
+  if (k === "s") S.smooth = Math.min(0.9, S.smooth + 0.05);
+  if (k === "a") S.smooth = Math.max(0, S.smooth - 0.05);
+  if (k === "j") S.hands = !S.hands;
+  if (k === "o") S.clean = Math.min(5, S.clean + 1);
+  if (k === "i") S.clean = Math.max(0, S.clean - 1);
+  if (k === "p") S.sparks = S.sparks ? 0 : 1;
+  if (k === "4") { S.style = 4; S.lines = 0.9; S.edge = 0.14; S.glitch = 0; }
+  if (k === "3") { S.style = 3; S.lines = 0.3; S.soft = 2; S.edge = 0.14; }
+  if (k === "0") S.glitch = Math.min(2, S.glitch + 0.2);
+  if (k === "9") S.glitch = Math.max(0, S.glitch - 0.2);
+  if (k === "1") { S.style = 1; S.lines = 0.85; S.soft = 1.6; S.edge = 0.10; S.faceLines = 0.35; }
+  if (k === "2") { S.style = 1; S.lines = 0.30; S.soft = 2.5; S.edge = 0.18; S.faceLines = 0.3; }
+  if (k === ".") S.faceLines = Math.min(1, S.faceLines + 0.05);
+  if (k === ",") S.faceLines = Math.max(0, S.faceLines - 0.05);
+  if (k === "x") S.soft = Math.min(8, S.soft + 0.5);
+  if (k === "z") S.soft = Math.max(1, S.soft - 0.5);
+  if (k === "l") S.lines = Math.min(1, S.lines + 0.04);
+  if (k === "k") S.lines = Math.max(0, S.lines - 0.04);
+  if (k === "e") S.snap = Math.min(300, S.snap + 10);
+  if (k === "w") S.snap = Math.max(0, S.snap - 10);
+  if (k === "b") S.fade = Math.min(1, S.fade + 0.04);
+  if (k === "n") S.fade = Math.max(0.2, S.fade - 0.04);
+  if (k === "+" || k === "=") S.zoom = Math.min(3, S.zoom + 0.05);
+  if (k === "-") S.zoom = Math.max(1, S.zoom - 0.05);
+  if (k === "f") (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+});
+
+(async () => {
+  const get = () => fetch(location.pathname, { cache: "no-store" }).then((r) => r.text()).catch(() => null);
+  const first = await get();
+  setInterval(async () => { const now = await get(); if (first && now && now !== first) location.reload(); }, 3000);
+})();
+try {
+  await Promise.all([openSource(), openSegmenter()]);
+  msg.style.display = "none";
+  window.__wojod = { S, state: () => ({ fps, infMs, srcW, srcH, mw, mh, present }) };
+  next();
+} catch (e) {
+  console.error(e);
+  fail(e && e.name === "NotAllowedError" ? "لم يُسمح باستخدام الكاميرا. اسمح بها من شريط العنوان ثم أعد التحميل."
+    : e && e.name === "NotFoundError" ? "لا توجد كاميرا موصولة."
+    : "تعذّر التشغيل: " + (e && e.message ? e.message : e));
+}
+</script>
+</body>
+</html>
