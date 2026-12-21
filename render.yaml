@@ -1,0 +1,22 @@
+# Render blueprint: one free web service that serves the screen and keeps the API key.
+# Every push to main redeploys it.
+services:
+  - type: web
+    name: wojod-kiosk
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.mjs
+    healthCheckPath: /api/status
+    autoDeploy: true
+    envVars:
+      - key: ACCESS_CODE        # the screen is authorised by opening  https://<service>/?key=<this value>  once
+        generateValue: true
+      - key: TRANSFORM_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY     # paste the key in the Render dashboard; it is never stored in the repository
+        sync: false
+      - key: MAX_PER_HOUR
+        value: "60"
+      - key: ALLOW_ORIGIN
+        value: https://dana7afez.github.io

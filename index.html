@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
 <title>WOJOD</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap" rel="stylesheet" />
@@ -14,7 +14,7 @@
   body.touch, body.debug, body.dev { cursor: default; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
   /* portrait kiosk; on a landscape monitor the picture is letterboxed to 9:16 */
-  #frame { position: relative; height: 100vh; width: min(100vw, calc(100vh * 9 / 16)); background: #000; overflow: hidden; container-type: inline-size; }
+  #frame { position: relative; height: 100vh; height: 100dvh; width: min(100vw, calc(100dvh * 9 / 16)); background: #000; overflow: hidden; container-type: inline-size; }
   .layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .fade { opacity: 0; transition: opacity 0.7s ease; pointer-events: none; }
   .on { opacity: 1; }
@@ -82,7 +82,7 @@
   .btn { position: absolute; pointer-events: auto; display: none; align-items: center; gap: 1.6cqw; font: 500 3.3cqw "IBM Plex Sans Arabic", sans-serif; color: #fff; background: rgba(0,0,0,.45); border: 1px solid rgba(53,214,230,.8); border-radius: 999px; padding: 1.7cqw 4.4cqw; cursor: pointer; }
   body.touch .btn { display: flex; }
   .btn:active { background: rgba(53,214,230,.25); }
-  #btnCapture { left: 7%; top: 88%; }
+  #btnCapture { left: 7%; top: 84.5%; }
   #btnExpand { left: 7%; top: 4%; }
   #btnRetake { left: 7%; top: 86%; }
   #btnEnd { left: 30%; top: 86%; border-color: rgba(255,255,255,.4); }

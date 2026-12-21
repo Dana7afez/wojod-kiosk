@@ -3,7 +3,7 @@
 // to this machine's own server, which forwards it to the configured image-generation service.
 import { FilesetResolver, ImageSegmenter, GestureRecognizer } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
-const VERSION = "k2";
+const VERSION = "k4";
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
 const GESTURE_MODEL = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task";
@@ -18,12 +18,18 @@ const DEFAULTS = {
   compareS: 5, fullS: 20, waitS: 120, touch: false, share: false, debug: false,
 };
 const Q = new URLSearchParams(location.search);
-const S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("wojod.kiosk") || "{}") };
+const SAVED = JSON.parse(localStorage.getItem("wojod.kiosk") || "{}");
+const S = { ...DEFAULTS, ...SAVED };
 for (const k of Object.keys(DEFAULTS)) if (Q.has(k)) S[k] = typeof DEFAULTS[k] === "boolean" ? Q.get(k) !== "0" : typeof DEFAULTS[k] === "number" ? +Q.get(k) : Q.get(k);
 if (Q.has("debug")) S.debug = Q.get("debug") !== "0";
 const API = (Q.get("api") || localStorage.getItem("wojod.api") || "").replace(/\/?$/, "/").replace(/^\/$/, ""); // "" = same place the page came from
+// hosted server: the screen is authorised once with ?key=ACCESS_CODE; the code is then kept on this device and removed from the address bar
+if (Q.has("key")) { localStorage.setItem("wojod.key", Q.get("key")); Q.delete("key"); history.replaceState(null, "", location.pathname + (Q.size ? "?" + Q : "")); }
+if (Q.has("api")) localStorage.setItem("wojod.api", Q.get("api"));
+const KEY = localStorage.getItem("wojod.key") || "";
 const TEST_SRC = Q.get("src"); // a picture instead of the camera, for testing without one
 document.body.classList.toggle("debug", S.debug);
+if (!("touch" in SAVED) && !Q.has("touch") && matchMedia("(pointer: coarse)").matches) S.touch = true;
 document.body.classList.toggle("touch", S.touch);
 
 const $ = (id) => document.getElementById(id);
@@ -37,7 +43,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 // ---------------- server status (is a transformation service connected? logo file? sharing?) ----------------
 let status = { transform: { configured: false, providers: [], styles: [] }, share: { available: false }, logo: null };
 async function loadStatus() {
-  try { status = await (await fetch(API + "api/status", { cache: "no-store" })).json(); } catch {}
+  try { status = await (await fetch(API + "api/status", { cache: "no-store", headers: { "x-wojod-key": KEY } })).json(); } catch {}
   if (status.logo) { $("logo").src = status.logo; $("logo").style.display = "block"; }
 }
 
@@ -50,7 +56,7 @@ async function startSource() {
     const img = new Image(); img.src = TEST_SRC; await img.decode(); source = img; return;
   }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: S.cameraId ? { exact: S.cameraId } : undefined, width: { ideal: S.camW }, height: { ideal: S.camH }, frameRate: { ideal: 30 } } });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: S.cameraId ? { exact: S.cameraId } : undefined, facingMode: S.cameraId ? undefined : "user", width: { ideal: S.camW }, height: { ideal: S.camH }, frameRate: { ideal: 30 } } });
     video.srcObject = stream; await video.play(); source = video; camError = "";
     stream.getVideoTracks()[0].addEventListener("ended", () => { source = null; camError = "camera stopped"; setTimeout(startSource, 3000); });
   } catch (e) { camError = e.name + ": " + e.message; source = null; setTimeout(startSource, 5000); }
@@ -139,6 +145,7 @@ async function captureBurst() {
 }
 let matting = null, mattingState = "loading";
 async function loadMatting() {
+  if (!navigator.gpu) { mattingState = "skipped (no WebGPU on this device; using the fast mask)"; return; }
   try {
     const T = await import(MATTING_LIB); T.env.allowLocalModels = false;
     const processor = await T.AutoProcessor.from_pretrained(MATTING_MODEL);
@@ -227,7 +234,7 @@ function drawPalmMark() { // a ring on the raised hand that fills while it is he
 // ---------------- the journey ----------------
 let state = "boot", stateAt = 0, session = 0, timers = [], shot = null, result = null, lastInfo = {};
 const later = (ms, fn) => { const s = session, id = setTimeout(() => s === session && fn(), ms); timers.push(id); return id; };
-const SCREENS = { idle: ["sIdle"], ask: ["sAsk", "preview", "shade"], count: ["sCount", "preview", "shade"], forming: ["sForm", "dust"], compare: ["sYours", "reveal"], full: ["sFull", "reveal"], sorry: ["sSorry"] };
+const SCREENS = { idle: ["sIdle", "preview", "shade"], ask: ["sAsk", "preview", "shade"], count: ["sCount", "preview", "shade"], forming: ["sForm", "dust"], compare: ["sYours", "reveal"], full: ["sFull", "reveal"], sorry: ["sSorry"] };
 const ALL = [...new Set(Object.values(SCREENS).flat())];
 function go(next) {
   state = next; stateAt = performance.now();
@@ -276,7 +283,7 @@ async function transform(before, s) {
       await sleep(window.__wojodTestResult.delay || 0); const b = await (await fetch(window.__wojodTestResult.url)).blob();
       out = { image: await new Promise((ok) => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); }), provider: "TEST", model: "not-a-real-result" }; throw 0;
     }
-    const r = await fetch(API + "api/transform", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(S.waitS * 1000), body: JSON.stringify({ image: before, style: S.style, provider: S.provider, model: S.model }) });
+    const r = await fetch(API + "api/transform", { method: "POST", headers: { "Content-Type": "application/json", "x-wojod-key": KEY }, signal: AbortSignal.timeout(S.waitS * 1000), body: JSON.stringify({ image: before, style: S.style, provider: S.provider, model: S.model }) });
     const j = await r.json(); if (r.ok && j.image) out = j; else why = `${j.code || r.status}: ${j.error || ""}`;
   } catch (e) { if (e !== 0) why = e.name === "TimeoutError" ? "timeout" : "network: " + e.message; }
   lastInfo.transformMs = Math.round(performance.now() - t0); lastInfo.transform = out ? `${out.provider}/${out.model}` : why;
@@ -300,7 +307,7 @@ let sharing = false;
 async function shareNow() {
   if (sharing || !result || !(S.share && status.share.available) || $("qr").style.display === "block") return; sharing = true; const s = session;
   try {
-    const j = await (await fetch(API + "api/share", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image: result }) })).json();
+    const j = await (await fetch(API + "api/share", { method: "POST", headers: { "Content-Type": "application/json", "x-wojod-key": KEY }, body: JSON.stringify({ image: result }) })).json();
     if (s === session && j.url && window.qrcode) {
       const q = window.qrcode(0, "M"); q.addData(j.url); q.make(); $("qr").innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); $("qr").style.display = "block";
       $("shareTxt").innerHTML = `صوّر الرمز بجوالك.<small>الرابط مؤقت ويُحذف بعد ${j.ttlMin} دقائق.</small>`;
@@ -313,9 +320,9 @@ async function shareNow() {
 let lastSeg = 0, lastGes = 0, frames = 0, fps = 0, fpsAt = 0;
 function loop(now) {
   requestAnimationFrame(loop); frames++; if (now - fpsAt > 1000) { fps = frames; frames = 0; fpsAt = now; }
-  const t = now / 1000, live = state === "ask" || state === "count";
+  const t = now / 1000, live = state === "idle" || state === "ask" || state === "count";
   if (now - lastSeg > (live ? 300 : 200) && ["idle", "ask", "count"].includes(state)) { lastSeg = now; sensePresence(now); }
-  drawIdle(t, state === "idle" ? 1 : state === "sorry" ? 0.5 : 0);
+  drawIdle(t, state === "sorry" || (state === "idle" && !source) ? 1 : 0);
   if (live) { pvc.fillStyle = "#000"; pvc.fillRect(0, 0, preview.width, preview.height); drawSource(pvc, preview.width, preview.height); }
 
   if (state === "idle") {
@@ -334,7 +341,7 @@ function loop(now) {
   if (S.debug) hud.textContent =
     `${VERSION}  state ${state}  ${fps} fps  source ${srcW()}x${srcH()}${TEST_SRC ? " (test picture)" : ""}\n` +
     `presence ${P.people ? "yes" : "no"} cover ${(P.cover * 100).toFixed(0)}%  hands ${G.hands}  gesture ${G.name || "-"} ${G.score.toFixed(2)}  hold ${(G.progress * 100).toFixed(0)}%\n` +
-    `cut-out model ${mattingState}  AI ${status.transform.configured ? status.transform.provider + "/" + (S.model || status.transform.model) : "NOT CONFIGURED"}  share ${status.share.available ? "on" : "off"}\n` +
+    `cut-out model ${mattingState}  AI ${status.transform.configured ? status.transform.provider + "/" + (S.model || status.transform.model) : "NOT CONFIGURED"}  share ${status.share.available ? "on" : "off"}${status.hosted ? "  screen " + (status.authorized ? "authorised" : "NOT AUTHORISED (?key=)") : ""}\n` +
     (camError ? `camera: ${camError}\n` : "") + (visionError ? `vision: ${visionError}\n` : "") +
     Object.entries(lastInfo).map(([k, v]) => `${k}: ${v}`).join("\n");
 }

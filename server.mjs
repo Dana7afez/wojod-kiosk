@@ -17,14 +17,22 @@ try {
 } catch {}
 
 const port = +process.env.PORT || 8787;
-const host = process.env.HOST || "127.0.0.1";
-const shareBase = (process.env.SHARE_BASE_URL || "").replace(/\/+$/, "");
+// Hosted mode (a public address): pages are served to anyone, but the paid/personal APIs need the access code.
+const PUBLIC = process.env.PUBLIC === "1" || !!process.env.RENDER;
+const ACCESS_CODE = process.env.ACCESS_CODE || "";
+const ORIGINS = (process.env.ALLOW_ORIGIN || "").split(",").map((s) => s.trim()).filter(Boolean);
+const MAX_PER_HOUR = +process.env.MAX_PER_HOUR || 60;
+const host = process.env.HOST || (PUBLIC ? "0.0.0.0" : "127.0.0.1");
+const shareBase = (process.env.SHARE_BASE_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
 const shareTtlMs = (+process.env.SHARE_TTL_MIN || 10) * 60000;
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm", ".task": "application/octet-stream", ".tflite": "application/octet-stream", ".wasm": "application/wasm", ".woff2": "font/woff2" };
-const PRIVATE = new Set(["server.mjs", "transform.mjs", "start.bat", "README.md"]);
+const PRIVATE = new Set(["server.mjs", "transform.mjs", "start.bat", "README.md", "render.yaml", "package.json"]);
 
 const configured = () => Object.entries(PROVIDERS).filter(([, p]) => process.env[p.keyEnv]).map(([id, p]) => ({ id, label: p.label, models: p.models, model: process.env[p.modelEnv] || p.models[0] }));
-const isLocal = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+const isLocal = (req) => !PUBLIC && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+const hasCode = (req) => { const k = String(req.headers["x-wojod-key"] || ""); return !!ACCESS_CODE && k.length === ACCESS_CODE.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ACCESS_CODE)); };
+const allowed = (req) => isLocal(req) || (PUBLIC && hasCode(req));
+const recent = []; // start times of recent transformations, for the hourly cap
 const json = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 const readBody = (req, limit = 24e6) => new Promise((ok, bad) => {
   const chunks = []; let n = 0;
@@ -43,19 +51,24 @@ let busy = false;
 http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   const rel = decodeURIComponent(url.pathname);
+  if (req.headers.origin && ORIGINS.includes(req.headers.origin)) { res.setHeader("Access-Control-Allow-Origin", req.headers.origin); res.setHeader("Access-Control-Allow-Headers", "content-type, x-wojod-key"); res.setHeader("Vary", "Origin"); }
+  if (req.method === "OPTIONS") return res.writeHead(204).end();
   try {
     if (rel === "/api/status") {
       const logo = ["logo.svg", "logo.png", "logo.webp"].find((f) => fs.existsSync(path.join(root, "assets", f)));
       const c = configured(), def = c.find((p) => p.id === process.env.TRANSFORM_PROVIDER) || c[0];
-      return json(res, 200, { transform: { configured: !!def, provider: def?.id || null, model: def?.model || null, providers: c.map(({ id, label, models, model }) => ({ id, label, models, model })), styles: Object.keys(STYLES) }, share: { available: !!shareBase, ttlMin: shareTtlMs / 60000 }, logo: logo ? "assets/" + logo : null });
+      return json(res, 200, { transform: { configured: !!def, provider: def?.id || null, model: def?.model || null, providers: c.map(({ id, label, models, model }) => ({ id, label, models, model })), styles: Object.keys(STYLES) }, share: { available: !!shareBase, ttlMin: shareTtlMs / 60000 }, hosted: PUBLIC, authorized: allowed(req), logo: logo ? "assets/" + logo : null });
     }
     if (rel === "/api/transform" && req.method === "POST") {
-      if (!isLocal(req)) return json(res, 403, { error: "local only" });
+      if (!allowed(req)) return json(res, 401, { code: "no_access", error: "This screen is not authorised: open the page once with ?key=ACCESS_CODE." });
       const body = await readBody(req), img = fromDataUrl(body.image);
       if (!img) return json(res, 400, { error: "bad image" });
       const c = configured(), prov = c.find((p) => p.id === body.provider) || c.find((p) => p.id === process.env.TRANSFORM_PROVIDER) || c[0];
       if (!prov) return json(res, 503, { code: "not_configured", error: "No image-generation API key is configured on the server (.env)." });
       if (busy) return json(res, 429, { code: "busy", error: "A transformation is already running." });
+      while (recent.length && recent[0] < Date.now() - 3600000) recent.shift();
+      if (recent.length >= MAX_PER_HOUR) return json(res, 429, { code: "hourly_cap", error: "Hourly limit reached (MAX_PER_HOUR)." });
+      recent.push(Date.now());
       const P = PROVIDERS[prov.id], model = P.models.includes(body.model) ? body.model : prov.model;
       busy = true; const t0 = Date.now();
       try {
@@ -68,7 +81,7 @@ http.createServer(async (req, res) => {
       } finally { busy = false; }
     }
     if (rel === "/api/share" && req.method === "POST") {
-      if (!isLocal(req)) return json(res, 403, { error: "local only" });
+      if (!allowed(req)) return json(res, 401, { code: "no_access", error: "not authorised" });
       if (!shareBase) return json(res, 503, { code: "share_off", error: "SHARE_BASE_URL is not set." });
       const img = fromDataUrl((await readBody(req)).image);
       if (!img) return json(res, 400, { error: "bad image" });
@@ -89,7 +102,7 @@ http.createServer(async (req, res) => {
     if (rel.startsWith("/api/")) return json(res, 404, { error: "not found" });
 
     // ---- static files ----
-    if (!isLocal(req)) return res.writeHead(403).end();
+    if (!PUBLIC && !isLocal(req)) return res.writeHead(403).end();
     const file = path.join(root, rel === "/" ? "index.html" : rel);
     const parts = path.relative(root, file).split(path.sep);
     if (!file.startsWith(root) || parts.some((p) => p.startsWith(".")) || PRIVATE.has(parts[0])) return res.writeHead(403).end();
@@ -101,7 +114,7 @@ http.createServer(async (req, res) => {
   } catch (e) { json(res, 500, { error: String(e.message).slice(0, 200) }); }
 }).listen(port, host, () => {
   const c = configured();
-  console.log(`WOJOD kiosk: http://localhost:${port}`);
+  console.log(`WOJOD kiosk: http://localhost:${port}` + (PUBLIC ? `  (hosted mode, access code ${ACCESS_CODE ? "set" : "MISSING - the APIs will refuse every request"})` : ""));
   console.log(c.length ? `AI transformation: ${c.map((p) => `${p.id} (${p.model})`).join(", ")}` : "AI transformation: NOT configured - add a key to .env (see .env.example)");
   console.log(shareBase ? `QR sharing: ${shareBase}/s/<token>, links expire after ${shareTtlMs / 60000} min` : "QR sharing: off (SHARE_BASE_URL not set)");
 });
