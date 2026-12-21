@@ -32,6 +32,7 @@ const configured = () => Object.entries(PROVIDERS).filter(([, p]) => process.env
 const isLocal = (req) => !PUBLIC && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
 const hasCode = (req) => { const k = String(req.headers["x-wojod-key"] || ""); return !!ACCESS_CODE && k.length === ACCESS_CODE.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ACCESS_CODE)); };
 const allowed = (req) => isLocal(req) || (PUBLIC && hasCode(req));
+const diag = { started: new Date().toISOString(), refused: 0, attempts: 0, last: null };
 const recent = []; // start times of recent transformations, for the hourly cap
 const json = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 const readBody = (req, limit = 24e6) => new Promise((ok, bad) => {
@@ -57,9 +58,10 @@ http.createServer(async (req, res) => {
     if (rel === "/api/status") {
       const logo = ["logo.svg", "logo.png", "logo.webp"].find((f) => fs.existsSync(path.join(root, "assets", f)));
       const c = configured(), def = c.find((p) => p.id === process.env.TRANSFORM_PROVIDER) || c[0];
-      return json(res, 200, { transform: { configured: !!def, provider: def?.id || null, model: def?.model || null, providers: c.map(({ id, label, models, model }) => ({ id, label, models, model })), styles: Object.keys(STYLES) }, share: { available: !!shareBase, ttlMin: shareTtlMs / 60000 }, hosted: PUBLIC, authorized: allowed(req), logo: logo ? "assets/" + logo : null });
+      return json(res, 200, { transform: { configured: !!def, provider: def?.id || null, model: def?.model || null, providers: c.map(({ id, label, models, model }) => ({ id, label, models, model })), styles: Object.keys(STYLES) }, share: { available: !!shareBase, ttlMin: shareTtlMs / 60000 }, hosted: PUBLIC, authorized: allowed(req), diag, logo: logo ? "assets/" + logo : null });
     }
     if (rel === "/api/transform" && req.method === "POST") {
+      if (!allowed(req)) { diag.refused++; console.log("transform refused: no valid access code"); }
       if (!allowed(req)) return json(res, 401, { code: "no_access", error: "This screen is not authorised: open the page once with ?key=ACCESS_CODE." });
       const body = await readBody(req), img = fromDataUrl(body.image);
       if (!img) return json(res, 400, { error: "bad image" });
@@ -70,13 +72,13 @@ http.createServer(async (req, res) => {
       if (recent.length >= MAX_PER_HOUR) return json(res, 429, { code: "hourly_cap", error: "Hourly limit reached (MAX_PER_HOUR)." });
       recent.push(Date.now());
       const P = PROVIDERS[prov.id], model = P.models.includes(body.model) ? body.model : prov.model;
-      busy = true; const t0 = Date.now();
+      busy = true; const t0 = Date.now(); diag.attempts++;
       try {
         const out = await P.run({ key: process.env[P.keyEnv], model, prompt: buildPrompt(body.style, +body.people || 1), mime: img.mime, b64: img.b64, signal: AbortSignal.timeout((+process.env.TRANSFORM_TIMEOUT_S || 120) * 1000) });
-        console.log(`transform ${prov.id}/${model}: ${Date.now() - t0} ms`);
-        return json(res, 200, { image: `data:${out.mime};base64,${out.b64}`, ms: Date.now() - t0, provider: prov.id, model });
+        console.log(`transform ${prov.id}/${out.model || model}: ${Date.now() - t0} ms`); diag.last = { at: new Date().toISOString(), ok: true, ms: Date.now() - t0, model: out.model || model, via: out.via || null, bytesIn: img.b64.length };
+        return json(res, 200, { image: `data:${out.mime};base64,${out.b64}`, ms: Date.now() - t0, provider: prov.id, model: out.model || model });
       } catch (e) {
-        console.log(`transform ${prov.id}/${model} failed after ${Date.now() - t0} ms: ${e.message}`);
+        console.log(`transform ${prov.id}/${model} failed after ${Date.now() - t0} ms: ${e.message}`); diag.last = { at: new Date().toISOString(), ok: false, ms: Date.now() - t0, model, code: e.code || null, error: String(e.message).slice(0, 900), bytesIn: img.b64.length };
         return json(res, 502, { code: e.code || "provider_error", error: String(e.message).slice(0, 400), ms: Date.now() - t0 });
       } finally { busy = false; }
     }

@@ -23,7 +23,8 @@ export function buildPrompt(style, people = 1) {
 const fail = (message, code) => Object.assign(new Error(message), { code });
 async function asJson(r, name) {
   const text = await r.text(); let j = null; try { j = JSON.parse(text); } catch {}
-  if (!r.ok) throw fail(`${name} HTTP ${r.status}: ${(j?.error?.message || j?.detail || text).toString().slice(0, 300)}`, r.status === 429 ? "rate_limited" : r.status === 401 || r.status === 403 ? "auth" : "provider_error");
+  if (Array.isArray(j)) j = j[0];
+  if (!r.ok) throw fail(`${name} HTTP ${r.status}: ${(j?.error?.message || j?.detail || text).toString().slice(0, 300)}`, r.status === 429 ? "rate_limited" : r.status === 401 || r.status === 403 || /API key not valid|API_KEY_INVALID/.test(text) ? "auth" : "provider_error");
   return j;
 }
 
@@ -40,14 +41,41 @@ export const PROVIDERS = {
   gemini: {
     label: "Google Gemini image (Nano Banana)", keyEnv: "GEMINI_API_KEY", modelEnv: "GEMINI_MODEL",
     models: ["gemini-nano-banana-3", "gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-3-pro-image"],
+    // Tries the configured model on the Interactions API, then on generateContent; if the model id is unknown to
+    // this key it asks Google which image models the key can use and tries those. Whatever works is remembered.
     async run({ key, model, prompt, mime, b64, signal }) {
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST", signal, headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-        body: JSON.stringify({ model, store: false, input: [{ type: "text", text: prompt }, { type: "image", mime_type: mime, data: b64 }], response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "9:16", image_size: process.env.GEMINI_IMAGE_SIZE || "1K" } }),
-      });
-      const j = await asJson(r, "Gemini"), img = findImage(j.steps || j);
-      if (!img) throw fail("Gemini returned no image (" + JSON.stringify(j).slice(0, 200) + ")", "no_image");
-      return img;
+      const G = "https://generativelanguage.googleapis.com/v1beta/", H = { "x-goog-api-key": key, "Content-Type": "application/json" };
+      const size = process.env.GEMINI_IMAGE_SIZE || "1K";
+      const ways = {
+        interactions: (m) => fetch(G + "interactions", { method: "POST", signal, headers: H, body: JSON.stringify({ model: m, store: false, input: [{ type: "text", text: prompt }, { type: "image", mime_type: mime, data: b64 }], response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "9:16", image_size: size } }) }),
+        generateContent: (m) => fetch(G + "models/" + m + ":generateContent", { method: "POST", signal, headers: H, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: b64 } }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "9:16" } } }) }),
+      };
+      const errors = [];
+      const attempt = async (m, via) => {
+        try {
+          const j = await asJson(await ways[via](m), "Gemini"), img = findImage(j);
+          if (!img) { const why = j?.promptFeedback?.blockReason || j?.candidates?.[0]?.finishReason; throw fail("no image returned" + (why ? " (" + why + ")" : ": " + JSON.stringify(j).slice(0, 160)), /SAFETY|PROHIBITED|BLOCK/i.test(why || "") ? "moderated" : "no_image"); }
+          return { ...img, model: m, via };
+        } catch (e) {
+          if (e.name === "TimeoutError" || e.name === "AbortError") throw fail("timeout", "timeout");
+          if (e.code === "auth" || e.code === "rate_limited" || e.code === "moderated") throw e;
+          errors.push(m + "/" + via + ": " + e.message); return null;
+        }
+      };
+      if (this.works) { const r = await attempt(this.works.model, this.works.via); if (r) return r; this.works = null; }
+      let list = [model];
+      for (let pass = 0; pass < 2; pass++) {
+        for (const m of list) for (const via of ["interactions", "generateContent"]) { const r = await attempt(m, via); if (r) { this.works = { model: m, via }; return r; } }
+        if (pass) break;
+        try { // which image models can this key really use?
+          const j = await asJson(await fetch(G + "models?pageSize=1000", { signal, headers: H }), "Gemini models");
+          const names = (j.models || []).filter((x) => /image|banana/i.test(x.name + " " + (x.displayName || "")) && !/imagen|embedding|veo/i.test(x.name) && (!x.supportedGenerationMethods || x.supportedGenerationMethods.includes("generateContent"))).map((x) => x.name.replace(/^models\//, ""));
+          const rank = (n) => (/preview|exp/.test(n) ? 1 : 0) + (/pro/.test(n) ? 2 : 0);
+          list = names.filter((n) => n !== model).sort((x, y) => rank(x) - rank(y) || y.localeCompare(x)).slice(0, 4);
+          errors.push("models this key offers: " + (names.join(", ") || "none"));
+        } catch (e) { if (e.code === "auth") throw e; errors.push("list models: " + e.message); break; }
+      }
+      throw fail(errors.join(" | ").slice(0, 900), "provider_error");
     },
   },
   openai: {
